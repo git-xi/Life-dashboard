@@ -191,7 +191,8 @@
   .task-item { display: flex; align-items: center; gap: 10px; padding: 12px 14px; border-radius: 10px; background: var(--card-bg); border: 1px solid var(--line); transition: .2s; cursor: grab; position: relative; min-height: 54px; margin-bottom: 8px;}
   .task-item:hover { border-color: var(--text-sub); box-shadow: 0 2px 8px rgba(0,0,0,0.03); }
   .task-item.mit { background: var(--bg-yellow); border-color: var(--c-yellow); }
-  .task-item.scheduled { opacity: 0.5; background: var(--bg); border-style: dashed; pointer-events: none; }
+  .task-item.scheduled { opacity: 0.62; background: var(--bg); border-style: dashed; pointer-events: none; }
+  .task-item.scheduled input[type="checkbox"] { pointer-events: auto; cursor: pointer; }
   .task-item.scheduled::after { content: '📅 已排期'; position: absolute; right: 10px; top: 10px; font-size: 11px; color: var(--text-sub); }
 
   .abandon-btn { font-size: 11px; color: var(--text-sub); background: #fff; border: 1px solid var(--line); padding: 2px 8px; border-radius: 10px; cursor: pointer; }
@@ -1465,7 +1466,7 @@
     <div class="life-top-bar">
       <div>
         <h1 style="font-size: 20px; font-weight: 700; display:flex; align-items:center; gap:8px;">
-          下午好, 生活家 <span class="weather-pill">☀️ 深圳 24°C 晴</span>
+          下午好, 生活家 <span class="weather-pill" id="weatherPill" title="实时天气">☀️ 天气加载中…</span>
         </h1>
       </div>
       <div class="countdown-bar" id="lCountdownBar"></div>
@@ -2203,6 +2204,7 @@
             <option value="每日2次">每日 2 次</option>
             <option value="每周2次">每周 2 次</option>
             <option value="隔天1次">隔天 1 次</option>
+            <option value="按需服用">按需服用（不固定）</option>
           </select>
         </div>
       </div>
@@ -2722,6 +2724,18 @@
 <div class="toast" id="toast">提示文字</div>
 
 <script>
+  /* 结构兜底：只补形状，不补示例内容；单项渲染失败不影响其余 */
+  function fillShape(t, tpl){
+    if(Array.isArray(tpl)) return Array.isArray(t) ? t : [];
+    if(tpl && typeof tpl === 'object'){
+      if(!t || typeof t !== 'object' || Array.isArray(t)) t = {};
+      Object.keys(tpl).forEach(function(k){ t[k] = fillShape(t[k], tpl[k]); });
+      return t;
+    }
+    if(t === undefined || t === null) return (typeof tpl === 'number') ? 0 : '';
+    return t;
+  }
+  function safeRun(f){ try { f(); } catch(e){ console.warn('[render] ' + ((f && f.name) || 'fn') + ' 失败，已跳过：', e); } }
   // ==========================================
   // 全局路由 & 动态主题色彩切换
   // ==========================================
@@ -3031,7 +3045,7 @@
       return `
       <div class="task-item ${t.type === 'mit' ? 'mit' : ''} ${scheduled ? 'scheduled' : ''}" draggable="${!scheduled}" data-id="${t.id}">
         ${t.type === 'mit' ? '<span style="font-size:14px;">🐸</span>' : `<div class="dot ${dotClass}"></div>`}
-        <input type="checkbox" ${t.done ? 'checked' : ''} onchange="toggleTask('${t.id}', this.checked)" ${scheduled ? 'disabled' : ''}>
+        <input type="checkbox" ${t.done ? 'checked' : ''} onchange="toggleTask('${t.id}', this.checked)" title="勾上即完成，时间轴里的块会同步">
         <div class="task-content">
           <div class="task-text" contenteditable="${!scheduled}" onblur="editTaskText('${t.id}', this.innerText)">${t.text}</div>
           <div class="task-meta"><span class="tag tag-${t.dot || 'life'}" onclick="editTaskTag('${t.id}')" title="点击可修改时长" style="cursor:pointer">${t.tag || '待定'}</span></div>
@@ -3389,14 +3403,35 @@
 
   function renderAllDaily() { renderTasks(); renderTimeline(); renderSidePanel(); initTimeAndAntiAnxiety(); }
 
-  // 番茄钟联动
-  let isFocusing = false, focusTimer = null, focusTaskId = null, focusTaskText = "", focusRemainingSec = 25 * 60, focusStartSec = 25 * 60;
+  // 番茄钟联动（基于真实时间戳：切后台、锁屏、关掉页面再打开都不会丢时间）
+  const FOCUS_TOTAL_MIN = 25;
+  const FOCUS_STORE = 'lifeOS_focusState';
+  let isFocusing = false, focusTimer = null, focusTaskId = null, focusTaskText = "", focusStartAt = 0, focusTotalMs = FOCUS_TOTAL_MIN * 60 * 1000;
   const focusWidget = document.getElementById('focusWidget');
+
+  function focusElapsedMin(){ return Math.floor((Date.now() - focusStartAt) / 60000); }
+  function focusRemainSec(){ return Math.max(0, Math.round((focusTotalMs - (Date.now() - focusStartAt)) / 1000)); }
+  function focusDraw(){
+    const r = focusRemainSec();
+    const m = Math.floor(r / 60), s = r % 60;
+    document.getElementById('widgetTimeDisplay').innerText = String(m).padStart(2,'0') + ':' + String(s).padStart(2,'0');
+    document.getElementById('widgetStatus').innerText = isFocusing ? '专注中' : '专注';
+  }
+  function focusTick(){
+    if(!isFocusing) return;
+    focusDraw();
+    if(focusRemainSec() <= 0) finishFocus(focusTaskId, Math.max(1, focusElapsedMin()));
+  }
+  function focusSave(){
+    try { localStorage.setItem(FOCUS_STORE, JSON.stringify({ taskId:focusTaskId, text:focusTaskText, startAt:focusStartAt, totalMs:focusTotalMs })); } catch(e){}
+  }
+  function focusClearStore(){ try { localStorage.removeItem(FOCUS_STORE); } catch(e){} }
+
   focusWidget.addEventListener('click', (e) => {
     if(isDraggingWidget) return;
     if(isFocusing) {
-      const elapsedSec = focusStartSec - focusRemainingSec; const elapsedMin = Math.round(elapsedSec / 60);
-      if(confirm(`当前已专注 ${elapsedMin} 分钟。\n是否结束并记录专注时间？`)) finishFocus(focusTaskId, elapsedMin);
+      const elapsedMin = Math.max(1, focusElapsedMin());
+      if(confirm('当前已专注 ' + elapsedMin + ' 分钟。\n是否结束并记录专注时间？')) finishFocus(focusTaskId, elapsedMin);
       return;
     }
     const data = getCurrentData();
@@ -3407,18 +3442,15 @@
   });
 
   function startFocus(taskId, taskText) {
-    isFocusing = true; focusTaskId = taskId; focusTaskText = taskText; focusRemainingSec = 25 * 60; focusStartSec = 25 * 60;
+    isFocusing = true; focusTaskId = taskId; focusTaskText = taskText;
+    focusStartAt = Date.now(); focusTotalMs = FOCUS_TOTAL_MIN * 60 * 1000;
     document.getElementById('widgetStatus').innerText = '专注中'; focusWidget.style.borderColor = 'var(--c-red)';
-    clearInterval(focusTimer);
-    focusTimer = setInterval(() => {
-      focusRemainingSec--; const m = Math.floor(focusRemainingSec / 60); const s = focusRemainingSec % 60;
-      document.getElementById('widgetTimeDisplay').innerText = `${String(m).padStart(2,'0')}:${String(s).padStart(2,'0')}`;
-      if(focusRemainingSec <= 0) { clearInterval(focusTimer); finishFocus(taskId, 25); }
-    }, 1000);
+    focusDraw(); focusSave();
+    clearInterval(focusTimer); focusTimer = setInterval(focusTick, 1000);
   }
 
   function finishFocus(taskId, elapsedMin) {
-    isFocusing = false; clearInterval(focusTimer);
+    isFocusing = false; clearInterval(focusTimer); focusClearStore();
     document.getElementById('widgetTimeDisplay').innerText = '25:00'; document.getElementById('widgetStatus').innerText = '专注'; focusWidget.style.borderColor = 'var(--c-green)';
     if(elapsedMin <= 0) return;
     const data = getCurrentData();
@@ -3432,6 +3464,29 @@
     }
     saveState(); renderAllDaily(); showToast(`🍅 专注结束！记录 ${elapsedMin} 分钟`);
   }
+
+  // 回到页面立刻校准一次
+  document.addEventListener('visibilitychange', function(){ if(document.visibilityState === 'visible' && isFocusing) focusTick(); });
+
+  // 重开页面：若有未结束的专注，接着算；已超时的补记
+  (function restoreFocus(){
+    try {
+      const st = JSON.parse(localStorage.getItem(FOCUS_STORE) || 'null');
+      if(!st || !st.startAt) return;
+      const totalMs = st.totalMs || FOCUS_TOTAL_MIN * 60 * 1000;
+      const elapsed = Date.now() - st.startAt;
+      if(elapsed >= totalMs){
+        localStorage.removeItem(FOCUS_STORE);
+        setTimeout(function(){ finishFocus(st.taskId, Math.round(totalMs / 60000)); }, 300);
+        return;
+      }
+      isFocusing = true; focusTaskId = st.taskId; focusTaskText = st.text || '';
+      focusStartAt = st.startAt; focusTotalMs = totalMs;
+      document.getElementById('widgetStatus').innerText = '专注中'; focusWidget.style.borderColor = 'var(--c-red)';
+      focusDraw();
+      clearInterval(focusTimer); focusTimer = setInterval(focusTick, 1000);
+    } catch(e){}
+  })();
 
   let isDraggingWidget = false;
   focusWidget.addEventListener('mousedown', (e) => {
@@ -3582,6 +3637,7 @@
     return `${hh}h${mm ? mm+'m' : ''}`;
   }
   function hPerDay(freq) {
+    if(freq === '按需服用') return 0;
     if(freq === '每日2次') return 2;
     if(freq === '每周2次') return 2/7;
     if(freq === '隔天1次') return 0.5;
@@ -3624,13 +3680,15 @@
 
     const checks = document.getElementById('ovChecks');
     const flowerNames = HLIB.flowers.filter(f => HDB.flowerCheck.ids.includes(f.id)).map(f=>f.name).join('、');
-    const supN = HDB.suppCheck.ids.length;
+    const supDue = HLIB.supplements.filter(s => hSupNeed(s.frequency));
+    const supN = supDue.filter(s => HDB.suppCheck.ids.includes(s.id)).length;
+    const supDueN = supDue.length;
     checks.innerHTML = `
       <label style="display:flex;align-items:center;gap:8px;padding:8px 0;font-size:14px;cursor:pointer">
         <input type="checkbox" id="ovFlowerCheck" ${HDB.flowerCheck.ids.length?'checked':''}> 🍵 喝了花茶${flowerNames ? '（'+hEscape(flowerNames)+'）' : ''}
       </label>
       <label style="display:flex;align-items:center;gap:8px;padding:8px 0;font-size:14px;opacity:.75">
-        <input type="checkbox" ${supN>0?'checked':''} disabled> 💊 吃补剂（今日 ${supN}/${HLIB.supplements.length} 种）
+        <input type="checkbox" ${supN>0?'checked':''} disabled> 💊 吃补剂（今日 ${supN}/${supDueN} 种${supDueN===0?'，今天没有固定要吃的':''}${HLIB.supplements.length>supDueN?' · 另有 '+(HLIB.supplements.length-supDueN)+' 种按需/不强制':''}）
       </label>`;
     document.getElementById('ovFlowerCheck').onchange = e => {
       if(e.target.checked) {
@@ -3746,20 +3804,43 @@
   }
 
   /* ---------- 补剂 ---------- */
+  function hSupNeed(freq){
+    if(freq === '按需服用' || freq === '每周2次') return false;
+    if(freq === '隔天1次'){
+      const n = Math.floor(new Date().setHours(0,0,0,0) / 86400000);
+      return n % 2 === 0;
+    }
+    return true;
+  }
+  const SUP_FREQS = ['每日1次','每日2次','隔天1次','每周2次','按需服用'];
+  function hCycleSup(id){
+    const s = HLIB.supplements.find(x=>x.id===id);
+    if(!s) return;
+    const i = SUP_FREQS.indexOf(s.frequency);
+    s.frequency = SUP_FREQS[(i < 0 ? 0 : i + 1) % SUP_FREQS.length];
+    hSaveLib(); hRenderSupp(); hRenderOverview();
+    showToast('💊 已改为「' + s.frequency + '」');
+  }
   function hRenderSupp() {
     const tb = document.getElementById('supTable');
     const rows = HLIB.supplements.map(s => {
       const per = hPerDay(s.frequency);
-      const days = per > 0 ? Math.floor((s.stock||0)/per) : 0;
-      const low = days <= 3;
+      const need = hSupNeed(s.frequency);
+      const days = per > 0 ? Math.floor((s.stock||0)/per) : null;
+      const low = days != null && days <= 3;
       const checked = HDB.suppCheck.ids.includes(s.id);
-      const stockTxt = low ? `<span class="low-stock">仅剩 ${days} 天量</span>` : `库存充足（${days} 天量）`;
-      const action = low ? `<button class="h-btn sm ghost" onclick="hRestock('${s.id}')">补货(加入待办)</button>` : `<span style="color:var(--text-sub);font-size:13px">库存充足</span>`;
-      return `<tr>
+      let stockTxt;
+      if(days == null) stockTxt = `剩余 ${s.stock||0} 粒（按需，不计天）`;
+      else if(low) stockTxt = `<span class="low-stock">仅剩 ${days} 天量</span>`;
+      else stockTxt = `库存充足（${days} 天量）`;
+      const action = low ? `<button class="h-btn sm ghost" onclick="hRestock('${s.id}')">补货(加入待办)</button>` : '';
+      const freqTxt = `<span onclick="hCycleSup('${s.id}')" title="点一下切换频次" style="cursor:pointer;border-bottom:1px dashed #cfd8d3;${need?'':'color:var(--text-sub)'}">${hEscape(s.frequency)}</span>`;
+      const checkCell = `<input type="checkbox" data-sp="${s.id}" ${checked?'checked':''}>${need ? '' : `<div style="font-size:11px;color:var(--text-sub);margin-top:2px;">今天不用吃</div>`}`;
+      return `<tr style="opacity:${need?1:.72}">
         <td><div style="font-weight:600">${hEscape(s.name)}</div><div style="font-size:12px;color:var(--text-sub)">${hEscape(s.spec||'')}${s.takeTime?' · '+hEscape(s.takeTime):''}</div></td>
-        <td>${hEscape(s.frequency)}</td>
+        <td>${freqTxt}</td>
         <td>${stockTxt}</td>
-        <td><input type="checkbox" data-sp="${s.id}" ${checked?'checked':''}></td>
+        <td>${checkCell}</td>
         <td>${action}</td>
       </tr>`;
     }).join('');
@@ -6155,7 +6236,9 @@
   }
 
   function soLoad(){
-    try { const s = JSON.parse(localStorage.getItem(SO_KEY) || 'null'); if(s && s.people) return s; } catch(e){}
+    let s = null;
+    try { s = JSON.parse(localStorage.getItem(SO_KEY) || 'null'); } catch(e){ s = null; }
+    if(s && typeof s === 'object' && !Array.isArray(s)) return fillShape(s, soDefault());
     const d = soDefault();
     localStorage.setItem(SO_KEY, JSON.stringify(d));
     return d;
@@ -6244,12 +6327,12 @@
     if(!box) return;
     const arr = soUpcomingDates();
     if(!arr.length){ box.innerHTML = `<div class="so-empty">给在意的人填个生日，这里会自动倒计时。</div>`; return; }
-    box.innerHTML = arr.slice(0, 4).map(a => `
+    box.innerHTML = arr.map(a => `
       <div class="so-line">
         <span style="font-size:17px">${a.emoji}</span>
         <div class="t"><b>${soEsc(a.title)}</b><div class="so-sub">${a.label}${a.lunar ? ' · ' + a.lunar : ''}</div></div>
         <span class="so-count" style="color:${a.days <= 7 ? '#C2410C' : 'var(--c-yellow)'}">${a.days === 0 ? '就是今天' : '还有 ' + a.days + ' 天'}</span>
-        ${a.did ? `<button class="so-icobtn" onclick="soDelId('date','${a.did}')">✕</button>` : ''}
+        ${a.did ? `<button class="so-icobtn" title="删除这个纪念日" onclick="soDelId('date','${a.did}')">✕</button>` : (a.pid ? `<button class="so-icobtn" title="清除这个人的生日（人物仍保留）" onclick="soClearBirthday('${a.pid}')">✕</button>` : '')}
       </div>`).join('');
   }
 
@@ -6398,8 +6481,8 @@
 
   function soRenderAll(){
     if(!document.getElementById('soPStats')) return;
-    soRenderPStats(); soRenderPeople(); soRenderDates(); soRenderPromises(); soRenderContacts();
-    soRenderHStats(); soRenderHobbies(); soRenderPractices(); soRenderTry(); soRenderComm();
+    [soRenderPStats, soRenderPeople, soRenderDates, soRenderPromises, soRenderContacts,
+     soRenderHStats, soRenderHobbies, soRenderPractices, soRenderTry, soRenderComm].forEach(safeRun);
   }
 
   /* ---------- 交互 ---------- */
@@ -6581,6 +6664,14 @@
     if(!soCtx || !soCtx.id) return;
     soDelId(soCtx.kind, soCtx.id, true);
   }
+  function soClearBirthday(pid){
+    const p = (SODB.people || []).find(x => x.id === pid);
+    if(!p) return;
+    if(!confirm('清除「' + p.name + '」的生日？（这个人仍留在关系清单里，只是不再有生日提醒）')) return;
+    p.birthday = ''; p.lunar = null;
+    soSave(); soRenderAll();
+    showToast('已清除生日，人物保留');
+  }
   function soDelId(kind, id, fromModal){
     if(!confirm('确定删除这条记录吗？')) return;
     const coll = SO_COLL[kind];
@@ -6683,7 +6774,9 @@
   }
 
   function wLoad(){
-    try { const s = JSON.parse(localStorage.getItem(W_KEY) || 'null'); if(s && s.profile) return s; } catch(e){}
+    let s = null;
+    try { s = JSON.parse(localStorage.getItem(W_KEY) || 'null'); } catch(e){ s = null; }
+    if(s && typeof s === 'object' && !Array.isArray(s)) return fillShape(s, wDefault());
     const d = wDefault();
     localStorage.setItem(W_KEY, JSON.stringify(d));
     return d;
@@ -7376,7 +7469,9 @@
   }
 
   function lvLoad(){
-    try { const s = JSON.parse(localStorage.getItem(LV_KEY) || 'null'); if(s && s.profile) return s; } catch(e){}
+    let s = null;
+    try { s = JSON.parse(localStorage.getItem(LV_KEY) || 'null'); } catch(e){ s = null; }
+    if(s && typeof s === 'object' && !Array.isArray(s)) return fillShape(s, lvDefault());
     const d = lvDefault();
     localStorage.setItem(LV_KEY, JSON.stringify(d));
     return d;
@@ -7439,7 +7534,8 @@
           <div style="font-size:12px;color:var(--text-sub);margin-top:4px;">${p.nextMeetPlace ? '📍 ' + lvEsc(p.nextMeetPlace) : '地点还没定'}</div>
           <div style="font-size:11.5px;color:var(--text-sub);margin-top:6px;">${md === 0 ? '就是今天，别迟到。' : (md > 0 && md <= 3 ? '快到了，想好那天做什么了吗？' : (md > 0 ? '还有 ' + md + ' 天，可以先想想要吃什么。' : '这个日期已经过去了，改成下一次吧。'))}</div>
         </div>
-      </div>`;
+      </div>
+      ${md <= 0 ? `<div style="margin-top:10px;text-align:right;"><button onclick="lvMeetDone()" style="border:none;background:var(--c-love);color:#fff;font-size:12.5px;padding:7px 16px;border-radius:20px;cursor:pointer;font-weight:600;">✅ 记下这次见面</button></div>` : ''}`;
   }
 
   function lvRenderStats(){
@@ -7703,6 +7799,39 @@
     if(del) del.style.display = id ? 'inline-block' : 'none';
     document.getElementById('lvModal').classList.add('show');
   }
+  /* 见面：过期后一键留档；定下的见面自动进当天日程 */
+  function lvMeetDone(){
+    const p = LOVEDB.profile || {};
+    if(!p.nextMeet) return;
+    if(!confirm('把这次见面记到「相处瞬间」，并把见面卡清空、等你定下一次？')) return;
+    LOVEDB.moments = LOVEDB.moments || [];
+    const txt = '和' + (p.partnerName || 'ta') + (p.nextMeetPlace ? '在' + p.nextMeetPlace : '') + '见面' + (p.nextMeetTime ? '（' + p.nextMeetTime + '）' : '');
+    LOVEDB.moments.unshift({ id:'lm' + Date.now(), date:p.nextMeet, text:txt });
+    p.nextMeet = ''; p.nextMeetTime = ''; p.nextMeetPlace = '';
+    lvSave(); lvRenderAll();
+    showToast('❤️ 已记到相处瞬间');
+  }
+  function lvSyncMeetToDaily(){
+    const p = LOVEDB.profile || {};
+    if(!p.nextMeet) return false;
+    if(p.nextMeet < lvToday()) return false;
+    if(typeof allData === 'undefined' || !allData) return false;
+    if(!allData[p.nextMeet]){
+      allData[p.nextMeet] = { tasks:[], rollover:[], timeBlocks:[], habits:[], journal:{ mood:'', text:'' }, review:{ q1:'', q2:'', q3:'' } };
+    }
+    const day = allData[p.nextMeet];
+    if(!Array.isArray(day.timeBlocks)) day.timeBlocks = [];
+    day.timeBlocks = day.timeBlocks.filter(b => !b.lvMeet);
+    const sm = timeStrToMin(p.nextMeetTime || '18:00');
+    const em = Math.min(sm + 120, END_HOUR * 60);
+    day.timeBlocks.push({
+      id:'lvmeet' + Date.now(), taskId:null, startTime:minToTimeStr(sm), endTime:minToTimeStr(em),
+      title:'❤️ 和 ' + (p.partnerName || 'ta') + ' 见面', done:false, actual:null, blockType:'life',
+      lvMeet:true, desc:(p.nextMeetPlace || '')
+    });
+    try { saveState(); } catch(e){}
+    return true;
+  }
   function lvClose(){ document.getElementById('lvModal').classList.remove('show'); }
 
   function lvColl(kind){
@@ -7730,7 +7859,16 @@
 
     if(kind === 'profile'){
       if(!obj.startDate){ showToast('填一下在一起的日期'); return; }
+      const oldMeet = (LOVEDB.profile || {}).nextMeet || '';
       LOVEDB.profile = Object.assign(LOVEDB.profile || {}, obj);
+      lvSave();
+      const synced = lvSyncMeetToDaily();
+      const newMeet = LOVEDB.profile.nextMeet || '';
+      if(newMeet && newMeet !== oldMeet && synced){
+        showToast('❤️ 见面已加到 ' + newMeet + ' 的日程里');
+        lvRenderAll(); lvClose(); return;
+      }
+      lvRenderAll(); lvClose(); showToast('❤️ 已保存'); return;
     } else {
       if((kind === 'chore' || kind === 'moment') && !obj.text){ showToast('写点内容'); return; }
       if(kind === 'gift' && !obj.name){ showToast('填个名称'); return; }
@@ -7803,7 +7941,9 @@
     };
   }
   function tlLoad(){
-    try { const s = JSON.parse(localStorage.getItem(TL_KEY) || 'null'); if(s && s.nodes) return s; } catch(e){}
+    let s = null;
+    try { s = JSON.parse(localStorage.getItem(TL_KEY) || 'null'); } catch(e){ s = null; }
+    if(s && typeof s === 'object' && !Array.isArray(s)) return fillShape(s, tlDefault());
     const d = tlDefault();
     localStorage.setItem(TL_KEY, JSON.stringify(d));
     return d;
@@ -8429,6 +8569,42 @@
   syLoadCfg();
   syRender();
   window.addEventListener('load', () => setTimeout(syAutoPull, 2200));
+
+  /* ---------- 实时天气（Open-Meteo，免 key） ---------- */
+  (function(){
+    const pill = document.getElementById('weatherPill');
+    if(!pill || typeof fetch !== 'function') return;
+    const WMO_CODES = {0:'晴',1:'晴间多云',2:'多云',3:'阴',45:'雾',48:'雾凇',51:'毛毛雨',53:'毛毛雨',55:'毛毛雨',56:'冻雨',57:'冻雨',61:'小雨',63:'中雨',65:'大雨',66:'冻雨',67:'冻雨',71:'小雪',73:'中雪',75:'大雪',77:'雪粒',80:'阵雨',81:'阵雨',82:'强阵雨',85:'阵雪',86:'阵雪',95:'雷阵雨',96:'雷阵雨伴冰雹',99:'雷阵雨伴冰雹'};
+    const WMO_ICONS = {0:'☀️',1:'🌤️',2:'⛅',3:'☁️',45:'🌫️',48:'🌫️',51:'🌦️',53:'🌦️',55:'🌦️',56:'🌦️',57:'🌦️',61:'🌧️',63:'🌧️',65:'🌧️',66:'🌧️',67:'🌧️',71:'🌨️',73:'🌨️',75:'❄️',77:'❄️',80:'🌦️',81:'🌧️',82:'⛈️',85:'🌨️',86:'🌨️',95:'⛈️',96:'⛈️',99:'⛈️'};
+    const W_CACHE = 'lifeOS_weatherCache';
+    const CITY = { name:'深圳', lat:22.5431, lon:114.0579 };
+    function drawWeather(w, stale){
+      if(!w || w.temp == null) return;
+      const ic = WMO_ICONS[w.code] || '🌤️', tx = WMO_CODES[w.code] || '';
+      pill.innerText = `${ic} ${CITY.name} ${Math.round(w.temp)}°C ${tx}`;
+      pill.title = (stale ? '离线缓存 · ' : '') + '实时天气（open-meteo）';
+    }
+    try { const c = JSON.parse(localStorage.getItem(W_CACHE) || 'null'); if(c && c.data && Date.now() - c.at < 3*3600*1000) drawWeather(c.data, true); } catch(e){}
+    function loadWeather(){
+      const url = 'https://api.open-meteo.com/v1/forecast?latitude=' + CITY.lat + '&longitude=' + CITY.lon +
+        '&current=temperature_2m,weather_code&timezone=Asia%2FShanghai&forecast_days=1';
+      fetch(url, { cache:'no-store' }).then(function(r){ return r.json(); }).then(function(j){
+        const cur = j.current || {};
+        const data = { code: cur.weather_code, temp: cur.temperature_2m };
+        if(data.temp == null) return;
+        drawWeather(data, false);
+        clearTimeout(wTimer);
+        try { localStorage.setItem(W_CACHE, JSON.stringify({ at:Date.now(), data:data })); } catch(e){}
+      }).catch(function(){});
+    }
+    let wTimer = setTimeout(function(){
+      if(pill.innerText.indexOf('加载中') >= 0){ pill.innerText = '🌤️ 天气暂不可用'; pill.title = '点一下重试'; }
+    }, 8000);
+    pill.style.cursor = 'pointer';
+    pill.addEventListener('click', function(){ pill.innerText = '☀️ 天气加载中…'; loadWeather(); });
+    loadWeather();
+    setInterval(loadWeather, 30 * 60 * 1000);
+  })();
 </script>
 </body>
 </html>
