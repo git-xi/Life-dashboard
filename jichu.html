@@ -3489,7 +3489,7 @@
   }
 
   // 启动
-  renderTimelineScale();
+  try { renderTimelineScale(); } catch(e) { console.error('[init] renderTimelineScale 失败：', e); }
   const initD = new Date(currentDate); document.getElementById('dateStrDisplay').innerText = `${initD.getMonth()+1}月${initD.getDate()}日 ▼`;
   renderAllDaily();
   setInterval(initTimeAndAntiAnxiety, 60000);
@@ -3841,7 +3841,7 @@
 
     hRenderOverview(); hRenderBodyHistory(); hRenderFlowers(); hRenderSupp();
   }
-  hInit();
+  try { hInit(); } catch(e) { console.error('[init] hInit 失败：', e); }
   /* =========================================================
      生活空间扩展（独立 localStorage：lifeOS_life）
      原有 lifeOS_allData 逻辑保持不变，仅复用 addToToday / showToast
@@ -4382,7 +4382,7 @@
     document.querySelectorAll('#lPlayTabs .l-subtab').forEach(b => b.onclick = () => lSetPlayTab(b.dataset.ltab));
     lRenderAll();
   }
-  lInit();
+  try { lInit(); } catch(e) { console.error('[init] lInit 失败：', e); }
 
   /* =========================================================
      学习模块扩展（独立 localStorage：lifeOS_study）
@@ -5216,7 +5216,7 @@
     SDB = sLoad();
     sRenderAll();
   }
-  sInit();
+  try { sInit(); } catch(e) { console.error('[init] sInit 失败：', e); }
 
   /* =========================================================
      人生总览扩展（独立 localStorage：lifeOS_overview）
@@ -6074,7 +6074,7 @@
     const pend = xRead('lifeOS_financeLog') || [];
     if(pend.length) fRenderAssets();
   }
-  xInit();
+  try { xInit(); } catch(e) { console.error('[init] xInit 失败：', e); }
 
 
 /* =========================================================
@@ -6590,7 +6590,7 @@
     showToast('🗑 已删除');
   }
 
-  soInit();
+  try { soInit(); } catch(e) { console.error('[init] soInit 失败：', e); }
   /* 首次落盘后刷新总览里的人际指标（总览可能先于本模块初始化） */
   try {
     if(typeof oRenderDomains === 'function' && typeof ODB === 'object' && ODB) oRenderDomains();
@@ -7299,7 +7299,7 @@
     if(typeof oRenderDomains === 'function' && typeof ODB === 'object' && ODB) { /* 保持总览一致 */ }
   } catch(e) {}
 
-  wInit();
+  try { wInit(); } catch(e) { console.error('[init] wInit 失败：', e); }
 
 /* =========================================================
    爱情小屋（数据驱动）
@@ -7761,7 +7761,7 @@
     showToast('🗑 已删除');
   }
 
-  lvInit();
+  try { lvInit(); } catch(e) { console.error('[init] lvInit 失败：', e); }
 
 /* =========================================================
    人生时间轴（数据驱动）
@@ -7815,13 +7815,21 @@
     tlRenderAll();
   }
 
-  function tlRenderAll(){ tlRenderStats(); tlRenderChips(); tlRenderUpcoming(); tlRenderList(); tlRenderLive(); }
+  function tlNs(){
+    const raw = TLDB.nodes || [];
+    return raw.filter(function(n){ return n && typeof n.date === 'string' && n.date.length >= 4; });
+  }
+  function tlRenderAll(){
+    [tlRenderStats, tlRenderChips, tlRenderUpcoming, tlRenderList, tlRenderLive].forEach(function(fn){
+      try { fn(); } catch(e){ console.warn('[timeline] 渲染出错，已跳过：', e); }
+    });
+  }
 
   /* ---------- 统计 ---------- */
   function tlRenderStats(){
     const box = document.getElementById('tlStats');
     if(!box) return;
-    const nodes = TLDB.nodes || [];
+    const nodes = tlNs();
     const birth = (TLDB.profile || {}).birth;
     const alive = birth ? -tlDaysTo(birth) + 1 : null;
     const star = nodes.filter(n => n.star).length;
@@ -7844,7 +7852,7 @@
     const box = document.getElementById('tlChips');
     if(!box) return;
     const list = ['全部'].concat(TL_TYPES);
-    box.innerHTML = list.map(t => `<div class="tl-chip ${tlState.type === t ? 'active' : ''}" onclick="tlFilter('${t}')">${t}${t === '全部' ? ' ' + (TLDB.nodes || []).length : ''}</div>`).join('');
+    box.innerHTML = list.map(t => `<div class="tl-chip ${tlState.type === t ? 'active' : ''}" onclick="tlFilter('${t}')">${t}${t === '全部' ? ' ' + tlNs().length : ''}</div>`).join('');
   }
   function tlFilter(t){
     tlState.type = t;
@@ -7855,7 +7863,7 @@
   function tlRenderUpcoming(){
     const box = document.getElementById('tlUpcoming');
     if(!box) return;
-    const nodes = (TLDB.nodes || []).filter(n => tlDaysTo(n.date) > 0)
+    const nodes = tlNs().filter(n => tlDaysTo(n.date) > 0)
       .filter(n => tlState.type === '全部' || n.type === tlState.type)
       .sort((a, b) => a.date.localeCompare(b.date));
     if(!nodes.length){ box.innerHTML = `<div class="tl-empty">还没有未来的节点。写一个：明年想成为什么样的人？</div>`; return; }
@@ -7903,7 +7911,7 @@
     const hint = document.getElementById('tlCountHint');
     if(!box) return;
     const q = (tlState.q || '').trim().toLowerCase();
-    let nodes = (TLDB.nodes || []).filter(n => tlDaysTo(n.date) <= 0);
+    let nodes = tlNs().filter(n => tlDaysTo(n.date) <= 0);
     if(tlState.type !== '全部') nodes = nodes.filter(n => (n.type || '生活') === tlState.type);
     if(q) nodes = nodes.filter(n => (n.title + ' ' + (n.desc || '') + ' ' + (n.type || '')).toLowerCase().indexOf(q) >= 0);
     nodes.sort((a, b) => b.date.localeCompare(a.date));
@@ -7926,7 +7934,7 @@
   }
 
   function tlStar(id){
-    const n = (TLDB.nodes || []).find(x => x.id === id);
+    const n = tlNs().find(x => x.id === id);
     if(!n) return;
     n.star = !n.star;
     tlSave(); tlRenderAll();
@@ -7950,12 +7958,12 @@
       const w = JSON.parse(localStorage.getItem('lifeOS_work') || 'null');
       if(w && w.profile && w.profile.startDate) work = tlDaysSince(w.profile.startDate) + 1;
     } catch(e){}
-    const nodes = (TLDB.nodes || []).length;
+    const nodes = tlNs().length;
     const rows = [
       ['在一起', love == null ? '—' : love + ' 天', '爱情小屋'],
       ['在当前岗位', work == null ? '—' : work + ' 天', '工作'],
       ['时间轴节点', nodes + ' 个', '这里'],
-      ['覆盖年份', nodes ? new Set(TLDB.nodes.map(n => n.date.slice(0,4))).size + ' 个' : '—', '时间轴']
+      ['覆盖年份', nodes ? new Set(tlNs().map(n => n.date.slice(0,4))).size + ' 个' : '—', '时间轴']
     ];
     box.innerHTML = rows.map(r => `<div class="tl-live-item"><span class="k">${r[0]}</span><span class="v">${r[1]}</span></div>`).join('');
   }
@@ -8094,7 +8102,7 @@
     let cur = {};
     if(kind === 'profile') cur = Object.assign({}, TLDB.profile);
     else if(id){
-      const it = (TLDB.nodes || []).find(x => x.id === id);
+      const it = tlNs().find(x => x.id === id);
       if(it) cur = Object.assign({}, it);
     }
     if(kind === 'node' && !id){ cur.date = tlToday(); cur.type = '生活'; }
@@ -8136,7 +8144,7 @@
   function tlDel(){ if(!tlCtx || !tlCtx.id) return; tlDelId(tlCtx.id, true); }
   function tlDelId(id, fromModal){
     if(!confirm('确定从时间轴上删掉这个节点吗？')) return;
-    const i = (TLDB.nodes || []).findIndex(x => x.id === id);
+    const i = tlNs().findIndex(x => x.id === id);
     if(i >= 0) TLDB.nodes.splice(i, 1);
     tlSave(); tlRenderAll();
     if(fromModal) tlClose();
@@ -8178,7 +8186,7 @@
     inp.value = '';
   }
 
-  tlInit();
+  try { tlInit(); } catch(e) { console.error('[init] tlInit 失败：', e); }
 
 /* =========================================================
    云同步（GitHub Gist）—— 可选功能，不填 token 就完全不影响使用
